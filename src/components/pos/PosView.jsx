@@ -13,7 +13,9 @@ export default function PosView({
   const [searchTerm, setSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('全部');
   const [cart, setCart] = useState([]);
+  const [discountMode, setDiscountMode] = useState('amount'); // 'amount' (折抵金額) | 'percent' (打折 %)
   const [discountAmount, setDiscountAmount] = useState(0);
+  const [discountPercent, setDiscountPercent] = useState(null); // e.g. 90 代表 9折, 85 代表 85折
   const [customDiscountInput, setCustomDiscountInput] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('現金');
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
@@ -157,10 +159,49 @@ export default function PosView({
   const cartTotalOriginal = cart.reduce((sum, item) => sum + (item.price * item.qty), 0);
   const cartTotalItems = cart.reduce((sum, item) => sum + item.qty, 0);
   
+  const resetDiscount = () => {
+    setDiscountAmount(0);
+    setDiscountPercent(null);
+    setCustomDiscountInput('');
+  };
+
+  // 解析台灣習慣的折數輸入：9 -> 90 (9折), 8.5 / 85 -> 85 (85折), 10/100 -> 100 (原價)
+  const parsePercentValue = (raw) => {
+    const num = parseFloat(raw);
+    if (isNaN(num) || num <= 0) return null;
+    if (num === 10 || num >= 100) return 100;
+    if (num < 10) return Math.round(num * 100) / 10; // e.g. 9 -> 90, 8.5 -> 85
+    return Math.round(num * 10) / 10; // e.g. 85 -> 85
+  };
+
+  const handleCustomDiscountChange = (val) => {
+    if (discountMode === 'amount') {
+      const cleaned = val.replace(/[^\d]/g, '');
+      setCustomDiscountInput(cleaned);
+      setDiscountAmount(cleaned === '' ? 0 : parseInt(cleaned, 10));
+    } else {
+      // 允許數字與最多一個小數點 (例如 8.5 折或 85 折)
+      const cleaned = val.replace(/[^\d.]/g, '').replace(/(\..*)\./g, '$1');
+      setCustomDiscountInput(cleaned);
+      setDiscountPercent(cleaned === '' ? null : parsePercentValue(cleaned));
+    }
+  };
+
   // 若為公關贈送，實收強制歸 0，折讓金額為原價
   const isPRGift = paymentMethod === '公關贈送';
-  const effectiveDiscount = isPRGift ? cartTotalOriginal : discountAmount;
+  const rawDiscount = useMemo(() => {
+    if (cartTotalOriginal <= 0) return 0;
+    if (discountMode === 'amount') {
+      return Math.min(cartTotalOriginal, Math.max(0, Math.round(Number(discountAmount) || 0)));
+    }
+    if (!discountPercent || discountPercent >= 100) return 0;
+    const discountedTotal = Math.round(cartTotalOriginal * (discountPercent / 100));
+    return Math.max(0, cartTotalOriginal - discountedTotal);
+  }, [cartTotalOriginal, discountMode, discountAmount, discountPercent]);
+
+  const effectiveDiscount = isPRGift ? cartTotalOriginal : rawDiscount;
   const finalTotalAmount = Math.max(0, cartTotalOriginal - effectiveDiscount);
+  const isOverOriginal = !isPRGift && discountMode === 'amount' && cartTotalOriginal > 0 && discountAmount > cartTotalOriginal;
 
   // 提交結帳
   const handleCheckoutSubmit = async () => {
@@ -190,8 +231,7 @@ export default function PosView({
           channel: payload.channelName
         });
         setCart([]);
-        setDiscountAmount(0);
-        setCustomDiscountInput('');
+        resetDiscount();
         setIsDrawerOpen(false);
       }
     } catch(err) {
@@ -472,7 +512,7 @@ export default function PosView({
           
           <div className="flex items-center gap-1">
             {cart.length > 0 && (
-              <button onClick={() => setCart([])} className="text-xs text-slate-400 hover:text-rose-600 font-bold px-2 py-1">
+              <button onClick={() => { setCart([]); resetDiscount(); }} className="text-xs text-slate-400 hover:text-rose-600 font-bold px-2 py-1">
                 清空
               </button>
             )}
@@ -530,25 +570,153 @@ export default function PosView({
         {/* 折讓與付款方式控制 */}
         <div className="space-y-3 pt-3 border-t border-slate-100">
           
-          {/* 折扣選擇 */}
+          {/* 折扣選擇 (快捷折讓 + 自訂金額 / 自訂折數) */}
           <div>
-            <span className="text-xs font-black text-slate-600 block mb-1">快捷折讓：</span>
-            <div className="grid grid-cols-4 gap-1.5 text-xs sm:text-sm">
-              {[0, 30, 50, 100].map(disc => (
-                <button
-                  key={disc}
-                  type="button"
-                  onClick={() => { setDiscountAmount(disc); setCustomDiscountInput(''); }}
-                  className={`min-h-[40px] sm:min-h-[44px] rounded-xl font-black transition ${
-                    discountAmount === disc && customDiscountInput === ''
-                      ? 'bg-rose-500 text-white shadow-sm'
-                      : 'bg-surface-50 hover:bg-slate-100 text-slate-700 border border-slate-200'
-                  }`}
-                >
-                  {disc === 0 ? '無折扣' : `-$${disc}`}
-                </button>
-              ))}
+            <div className="flex items-center justify-between mb-1.5 gap-2">
+              <span className="text-xs font-black text-slate-600">折扣 / 折讓：</span>
+              {!isPRGift && (
+                <div className="inline-flex bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[11px] font-black">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (discountMode !== 'amount') {
+                        setDiscountMode('amount');
+                        resetDiscount();
+                      }
+                    }}
+                    className={`px-2 py-0.5 rounded-md transition ${
+                      discountMode === 'amount' ? 'bg-white text-rose-600 shadow-xs' : 'text-slate-500 hover:text-slate-700'
+                    }`}
+                  >
+                    折抵金額
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (discountMode !== 'percent') {
+                        setDiscountMode('percent');
+                        resetDiscount();
+                      }
+                    }}
+                    className={`px-2 py-0.5 rounded-md transition ${
+                      discountMode === 'percent' ? 'bg-white text-rose-600 shadow-xs' : 'text-slate-500 hover:text-slate-700'
+                    }`}
+                  >
+                    打折 %
+                  </button>
+                </div>
+              )}
             </div>
+
+            {isPRGift ? (
+              <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-xl px-3 py-2 text-xs font-black text-center">
+                🎁 公關贈送模式：整單全額折讓 (實收 NT$ 0)
+              </div>
+            ) : discountMode === 'amount' ? (
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-4 gap-1.5 text-xs sm:text-sm">
+                  {[0, 30, 50, 100].map(disc => (
+                    <button
+                      key={disc}
+                      type="button"
+                      onClick={() => { setDiscountAmount(disc); setCustomDiscountInput(''); }}
+                      className={`min-h-[40px] sm:min-h-[44px] rounded-xl font-black transition ${
+                        discountAmount === disc && customDiscountInput === ''
+                          ? 'bg-rose-500 text-white shadow-sm'
+                          : 'bg-surface-50 hover:bg-slate-100 text-slate-700 border border-slate-200'
+                      }`}
+                    >
+                      {disc === 0 ? '無折扣' : `-$${disc}`}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2 bg-surface-50 px-2.5 py-1.5 rounded-xl border border-slate-200 focus-within:border-rose-400 focus-within:bg-white transition">
+                  <span className="text-xs font-black text-slate-500 whitespace-nowrap">自訂折讓</span>
+                  <div className="relative flex-1 flex items-center">
+                    <span className="text-sm font-black text-rose-500 mr-1 select-none">-$</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      placeholder="輸入金額"
+                      value={customDiscountInput}
+                      onChange={e => handleCustomDiscountChange(e.target.value)}
+                      onFocus={e => setTimeout(() => e.target.scrollIntoView({ behavior: 'smooth', block: 'center' }), 150)}
+                      className="w-full bg-transparent text-base font-black font-mono text-rose-600 placeholder:text-slate-300 placeholder:font-sans placeholder:text-xs focus:outline-none py-1"
+                    />
+                    {(customDiscountInput !== '' || discountAmount > 0) && (
+                      <button
+                        type="button"
+                        onClick={resetDiscount}
+                        className="ml-1 w-6 h-6 rounded-full bg-slate-200/80 hover:bg-slate-300 text-slate-600 flex items-center justify-center text-xs font-black flex-shrink-0"
+                        title="清除折扣"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {isOverOriginal && (
+                  <p className="text-[11px] font-bold text-amber-600 px-1">
+                    已超過商品原價，實收將自動以 NT$ 0 計算
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-4 gap-1.5 text-xs sm:text-sm">
+                  {[
+                    { label: '原價', val: null },
+                    { label: '9折', val: 90 },
+                    { label: '85折', val: 85 },
+                    { label: '8折', val: 80 }
+                  ].map(preset => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => { setDiscountPercent(preset.val); setCustomDiscountInput(''); }}
+                      className={`min-h-[40px] sm:min-h-[44px] rounded-xl font-black transition ${
+                        discountPercent === preset.val && customDiscountInput === ''
+                          ? 'bg-rose-500 text-white shadow-sm'
+                          : 'bg-surface-50 hover:bg-slate-100 text-slate-700 border border-slate-200'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2 bg-surface-50 px-2.5 py-1.5 rounded-xl border border-slate-200 focus-within:border-rose-400 focus-within:bg-white transition">
+                  <span className="text-xs font-black text-slate-500 whitespace-nowrap">自訂折數</span>
+                  <div className="relative flex-1 flex items-center">
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="例: 9 或 85"
+                      value={customDiscountInput}
+                      onChange={e => handleCustomDiscountChange(e.target.value)}
+                      onFocus={e => setTimeout(() => e.target.scrollIntoView({ behavior: 'smooth', block: 'center' }), 150)}
+                      className="w-full bg-transparent text-base font-black font-mono text-rose-600 placeholder:text-slate-300 placeholder:font-sans placeholder:text-xs focus:outline-none py-1"
+                    />
+                    <span className="text-xs font-black text-slate-500 ml-1 select-none whitespace-nowrap">折</span>
+                    {(customDiscountInput !== '' || discountPercent !== null) && (
+                      <button
+                        type="button"
+                        onClick={resetDiscount}
+                        className="ml-1.5 w-6 h-6 rounded-full bg-slate-200/80 hover:bg-slate-300 text-slate-600 flex items-center justify-center text-xs font-black flex-shrink-0"
+                        title="清除折扣"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {discountPercent && discountPercent < 100 && (
+                  <p className="text-[11px] font-bold text-rose-600 px-1">
+                    套用 {discountPercent % 10 === 0 ? discountPercent / 10 : discountPercent} 折{cartTotalOriginal > 0 ? `（折抵 -$${effectiveDiscount}）` : ''}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
           {/* 收款方式 */}
